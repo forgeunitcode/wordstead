@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Wordstead</title>
+<meta name="description" content="A word search that runs a farm. Find the word, and the farm does it.">
+<meta name="theme-color" content="#111317">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="Wordstead">
+<style>
+/* Vapor's colours, so the first load feels like part of the same place. */
+html, body, #canvas { margin: 0; padding: 0; border: 0; }
+html, body { height: 100%; background: #111317; overscroll-behavior: none; }
+body { color: #e7eae6; overflow: hidden; touch-action: none; position: fixed; inset: 0;
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+#canvas { display: block; width: 100%; height: 100%; }
+#canvas:focus { outline: none; }
+#status { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px;
+  padding: 24px; text-align: center; background: #111317; }
+.tiles { display: flex; gap: 5px; }
+.tiles span { width: 30px; height: 36px; border-radius: 7px; display: grid; place-items: center; font-weight: 800; font-size: 19px; background: #20242b; }
+.tiles span:nth-child(1) { background: #9d7a31; } .tiles span:nth-child(2) { background: #48778f; }
+.tiles span:nth-child(3) { background: #975a6a; } .tiles span:nth-child(4) { background: #64874f; }
+.tag { color: #8d958c; margin: 0; }
+.bar { width: min(280px, 70vw); height: 8px; border-radius: 8px; background: #20242b; overflow: hidden; }
+.bar i { display: block; height: 100%; width: 0; border-radius: 8px; background: linear-gradient(90deg, #4e8f40, #8fc283); transition: width .2s; }
+.bar.wait i { width: 35%; animation: slide 1.2s ease-in-out infinite; }
+@keyframes slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(300%); } }
+.small { font-size: 12.5px; color: #8d958c; max-width: 300px; margin: 0; }
+#notice { display: none; background: #2a1d20; border: 1px solid #7a3a44; color: #e7eae6; border-radius: 10px; padding: 12px 16px; max-width: 320px; }
+#notice button { margin-top: 10px; background: #20242b; color: #e7eae6; border: 1px solid #2b3038; border-radius: 8px; padding: 8px 16px; font: inherit; }
+</style>
+
+</head>
+<body>
+<canvas id="canvas">Your browser can't show this game.</canvas>
+<noscript>This game needs JavaScript switched on.</noscript>
+
+<div id="status">
+  <div class="tiles"><span>W</span><span>O</span><span>R</span><span>D</span><span>S</span><span>T</span><span>E</span><span>A</span><span>D</span></div>
+  <p class="tag">Find the word, and the farm does it.</p>
+  <div id="bar" class="bar wait"><i></i></div>
+  <p id="what" class="small">Getting the farm ready…</p>
+  <div id="notice"></div>
+</div>
+
+<script src="index.js"></script>
+<script>
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":182112,"index.wasm":43699190},"focusCanvas":true,"gdextensionLibs":[]};
+const GODOT_THREADS_ENABLED = false;
+const engine = new Engine(GODOT_CONFIG);
+
+(function () {
+  const status = document.getElementById('status');
+  const bar = document.getElementById('bar');
+  const what = document.getElementById('what');
+  const notice = document.getElementById('notice');
+  const mb = (n) => (n / 1048576).toFixed(1);
+
+  function fail(err) {
+    console.error(err);
+    bar.style.display = 'none';
+    what.style.display = 'none';
+    notice.style.display = 'block';
+    notice.textContent = (err instanceof Error ? err.message : String(err || 'Something went wrong.')) + ' ';
+    const retry = document.createElement('button');
+    retry.textContent = 'Try again';
+    retry.onclick = () => location.reload();
+    notice.append(document.createElement('br'), retry);
+  }
+
+  const missing = Engine.getMissingFeatures({ threads: GODOT_THREADS_ENABLED });
+  if (missing.length) {
+    fail('This browser is missing something the game needs (' + missing.join(', ') + '). Try an up-to-date Safari or Chrome.');
+    return;
+  }
+  // The first time, the game is a download of about 10 MB. After that the browser keeps it.
+  engine.startGame({
+    onProgress(current, total) {
+      if (current > 0 && total > 0) {
+        bar.classList.remove('wait');
+        bar.firstElementChild.style.width = Math.round((current / total) * 100) + '%';
+        what.textContent = current >= total ? 'Almost there…' : `Loading ${mb(current)} of ${mb(total)} MB. The first time takes a moment; after that it opens straight away.`;
+      }
+    },
+  }).then(() => status.remove(), fail);
+}());
+</script>
+</body>
+</html>
+
