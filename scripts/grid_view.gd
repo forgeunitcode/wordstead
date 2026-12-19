@@ -19,11 +19,25 @@ var _flip := {}  ## cell -> 0..1, letters turning over when they change
 var _glow: Array = []  ## [{cells, color, t}] found words fading out
 var _shake := 0.0
 var _font: Font
+var _pulse := 0.0
+## Letters that gently pulse to show where to look, when nothing in the bank fits a card.
+var hint_cells: Array = []:
+	set(v):
+		if v != hint_cells:
+			hint_cells = v
+			queue_redraw()
 
-const TILE := Color("20242b")
-const TILE_EDGE := Color("2b3038")
-const INK := Color("e7eae6")
-const SELECT := Color("8fc283")
+## The two looks for the letters, picked in Settings: dark tiles with pale letters, or cream
+## tiles (like the word bank's) with dark letters.
+const LOOKS := {
+	"dark": {"tile": Color("20242b"), "edge": Color("2b3038"), "ink": Color("e7eae6"), "turn": Color("2f3a2e"), "select": Color("8fc283"), "select_a": 0.35},
+	"light": {"tile": Color("f4ead0"), "edge": Color("c9b98f"), "ink": Color("1b1d20"), "turn": Color("d9cba3"), "select": Color("5b9e4c"), "select_a": 0.45},
+}
+
+var look := "dark":
+	set(v):
+		look = v if LOOKS.has(v) else "dark"
+		queue_redraw()
 
 
 func _ready() -> void:
@@ -72,7 +86,8 @@ func shake() -> void:
 
 
 func _process(delta: float) -> void:
-	var busy := _dragging or _anchor != Vector2i(-1, -1) or _shake > 0.0 or not _flip.is_empty() or not _glow.is_empty()
+	_pulse += delta
+	var busy := _dragging or _anchor != Vector2i(-1, -1) or _shake > 0.0 or not _flip.is_empty() or not _glow.is_empty() or not hint_cells.is_empty()
 	for c in _flip.keys():
 		_flip[c] += delta * 3.2
 		if _flip[c] >= 1.0:
@@ -143,6 +158,11 @@ func _draw() -> void:
 	draw_set_transform(off)
 	var pad := maxf(2.0, cell * 0.05)
 	var r := cell * 0.18
+	var lk: Dictionary = LOOKS[look]
+	var tile: Color = lk["tile"]
+	var ink: Color = lk["ink"]
+	var select: Color = lk["select"]
+	var sel_a: float = lk["select_a"]
 
 	# Found words glow first, under the tiles' letters.
 	var lit := {}
@@ -155,29 +175,41 @@ func _draw() -> void:
 		for x in board.cols:
 			var c := Vector2i(x, y)
 			var rect := Rect2(origin + Vector2(x, y) * cell + Vector2(pad, pad), Vector2(cell, cell) - Vector2(pad, pad) * 2.0)
-			var fill := TILE
+			var fill := tile
 			if lit.has(c):
-				fill = TILE.lerp(lit[c], lit[c].a * 0.85)
+				fill = tile.lerp(lit[c], lit[c].a * 0.85)
 			# A changing letter shrinks to a line and opens again with its new letter.
 			var squash := 1.0
 			if _flip.has(c):
 				var t: float = clampf(_flip[c], 0.0, 1.0)
 				squash = absf(cos(t * PI))
 				if t > 0.0:
-					fill = fill.lerp(Color("2f3a2e"), 1.0 - squash)
+					fill = fill.lerp(lk["turn"], 1.0 - squash)
 			var rr := rect
 			rr.size.y *= squash
 			rr.position.y += rect.size.y * (1.0 - squash) / 2.0
 			_round_rect(rr, r, fill)
-			_round_rect_outline(rr, r, TILE_EDGE)
+			_round_rect_outline(rr, r, lk["edge"])
 			if squash > 0.15:
 				var fs := int(cell * 0.52)
 				var letter := board.at(c)
 				var w := _font.get_string_size(letter, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
 				var base := rect.get_center() + Vector2(-w / 2.0, fs * 0.36)
 				draw_set_transform(off + Vector2(0, rect.get_center().y * (1.0 - squash)), 0.0, Vector2(1.0, squash))
-				draw_string(_font, base, letter, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, INK if not lit.has(c) else Color("111317").lerp(INK, 1.0 - lit[c].a))
+				draw_string(_font, base, letter, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, ink if not lit.has(c) else Color("111317").lerp(ink, 1.0 - lit[c].a))
 				draw_set_transform(off)
+
+	# Where to look: a soft gold ring breathing round the hinted letters.
+	if not hint_cells.is_empty():
+		var a := 0.35 + 0.45 * (0.5 + 0.5 * sin(_pulse * 4.0))
+		for c in hint_cells:
+			var hr := Rect2(origin + Vector2(c) * cell + Vector2(pad, pad), Vector2(cell, cell) - Vector2(pad, pad) * 2.0).grow(2.0)
+			_edge_box.draw_center = false
+			_edge_box.border_color = Color("f2c14b", a)
+			_edge_box.set_border_width_all(4)
+			_edge_box.set_corner_radius_all(int(r))
+			draw_style_box(_edge_box, hr)
+		_edge_box.set_border_width_all(1)
 
 	# The current selection: a rounded bar under the finger.
 	var sel: Array = []
@@ -189,11 +221,11 @@ func _draw() -> void:
 		var a := _center(sel[0])
 		var b := _center(sel[sel.size() - 1])
 		var thick := cell * 0.78
-		draw_line(a, b, Color(SELECT, 0.35), thick)
-		draw_circle(a, thick / 2.0, Color(SELECT, 0.35))
-		draw_circle(b, thick / 2.0, Color(SELECT, 0.35))
+		draw_line(a, b, Color(select, sel_a), thick)
+		draw_circle(a, thick / 2.0, Color(select, sel_a))
+		draw_circle(b, thick / 2.0, Color(select, sel_a))
 		if _anchor != Vector2i(-1, -1) and not _dragging:
-			draw_arc(a, thick / 2.0, 0.0, TAU, 32, SELECT, 3.0)
+			draw_arc(a, thick / 2.0, 0.0, TAU, 32, select, 3.0)
 	draw_set_transform(Vector2.ZERO)
 
 

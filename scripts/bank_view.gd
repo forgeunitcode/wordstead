@@ -11,6 +11,11 @@ var capacity := 6
 var words: Array = []  ## oldest first
 var selected := ""
 var hint_kind := ""  ## a need was tapped: words that fit it glow
+var stuck := false:  ## the bank is full and nothing in it fits a waiting card
+	set(v):
+		if v != stuck:
+			stuck = v
+			queue_redraw()
 var day := 1
 var _font: Font
 var _rects: Array = []  ## [Rect2, word]
@@ -30,11 +35,19 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 
 
-func add(word: String) -> String:
-	## Returns the word that had to go to make room, if any.
+func add(word: String, useful := Callable()) -> String:
+	## Returns the word that had to go to make room, if any. When the bank is full, the oldest
+	## word that `useful` says no card wants goes first; only if every word is wanted does the
+	## oldest go.
 	var dropped := ""
 	if words.size() >= capacity:
-		dropped = words.pop_front()
+		dropped = words[0]
+		if useful.is_valid():
+			for w in words:
+				if not useful.call(w):
+					dropped = w
+					break
+		words.erase(dropped)
 		if selected == dropped:
 			selected = ""
 	words.append(word)
@@ -104,10 +117,14 @@ func _draw() -> void:
 	draw_style_box(_box, Rect2(Vector2.ZERO, size))
 	draw_string(_font, Vector2(14, 25), "YOUR WORD BANK", HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color("b9c9a8"))
 	var help := "Tap a word, then a card" if not words.is_empty() else "Words you find land here"
+	var help_col := MUTED
 	if selected != "":
 		help = "Now tap a lit card"
+	elif stuck:
+		help = "None fit yet: a new word swaps one out"
+		help_col = Color("f2c14b")
 	var hw := _font.get_string_size(help, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x
-	draw_string(_font, Vector2(size.x - hw - 14, 24), help, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, MUTED)
+	draw_string(_font, Vector2(size.x - hw - 14, 24), help, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, help_col)
 
 	for i in capacity:
 		var r := _slot(i)

@@ -89,6 +89,33 @@ func _init() -> void:
 	late_job.start(job, Words.for_kind(job["kind"], 8)[0])
 	late_job.tick(late_job.time_left + 1.0)
 	check(late_job.done == 1, "a job under way at sunset counts")
+	# The end-of-day card counts each kind of job done, and the counts add up to the jobs done.
+	var counted := late_job.result()["jobs"] as Dictionary
+	check(counted.get(job["kind"], 0) == 1, "the day's result counts the job by its kind")
+	var total := 0
+	for k in counted:
+		total += int(counted[k])
+	check(total == late_job.done, "job counts add up to the jobs done")
+	# A full bank lets go of a word no card wants before one a card does; if every word is
+	# wanted, the oldest goes.
+	var bank := BankView.new()
+	bank.capacity = 3
+	for w in ["SOAK", "MEND", "SHEAR"]:
+		bank.add(w)
+	check(bank.add("FEED", func(w): return w == "SOAK") == "MEND", "a full bank drops a word nothing wants")
+	check(bank.add("GRAIN", func(_w): return true) == "SOAK", "a full bank of wanted words drops the oldest")
+	check(bank.words.size() == 3, "the bank stays at its size")
+	bank.free()
+	# Completion on the Continue card: three steps a day, over the days open.
+	var prog := {"day": 2, "best": {"normal": {"1": {"grade": 3, "points": 9}}, "easy": {}, "hard": {}}}
+	check(ContinueCard.completion(prog, "normal") == 50, "one full bloom of two open days is 50%")
+	check(ContinueCard.completion(prog, "easy") == 0, "nothing played is 0%")
+	# Settings missing from an older save get their defaults.
+	var fresh := Save.load_data()
+	check(fresh["letters"] in ["dark", "light"] and float(fresh["music"]) >= 0.0 and float(fresh["music"]) <= 1.0, "settings have defaults")
+	# The music loops, so it never stops partway through a day.
+	var tune := load(Music.TRACKS["farm"]) as AudioStreamWAV
+	check(tune != null and tune.loop_mode == AudioStreamWAV.LOOP_FORWARD, "the farm music loops")
 	# Easier days wait longer.
 	check(Farm.new(3, 1, "easy").day_length > Farm.new(3, 1, "normal").day_length and Farm.new(3, 1, "normal").day_length > Farm.new(3, 1, "hard").day_length, "easy days are longest")
 

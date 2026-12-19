@@ -14,6 +14,9 @@ const HUD_H := 68.0
 const NEEDS_H := 220.0  ## room for two rows of need cards
 const NEEDS_H_SMALL := 112.0  ## days with at most two needs at once
 const BANK_H := 132.0
+## Empty space beside and under the letters, so a swipe that runs to the edge stays in the
+## game instead of setting off the phone's own edge gestures.
+const GRID_EDGE := 52.0  ## about 26 screen pixels on a phone (the game is laid out 720 wide)
 
 const BG := Color("111317")
 const SURFACE := Color("181b21")
@@ -47,6 +50,7 @@ var score: ScoreView
 var clock: SunClock
 var levels: LevelSelect
 var sfx: Sfx
+var music: Music
 var hud: Control
 var day_label: Label
 var count_label: Label
@@ -54,6 +58,8 @@ var toast: Label
 var title: TitleScreen
 var overlay: Control  ## whichever card is over the game, if any
 var _toast_t := 0.0
+var _stuck_t := 0.0  ## how long the bank has been full of words that fit nothing
+const STUCK_HINT_AFTER := 4.0
 
 
 func _ready() -> void:
@@ -97,6 +103,11 @@ func _ready() -> void:
 	sfx = Sfx.new()
 	sfx.enabled = bool(data["sound"])
 	add_child(sfx)
+	music = Music.new()
+	add_child(music)
+	music.level = float(data["music"])
+	music.play_for("farm")
+	grid.look = data["letters"]
 
 	resized.connect(_layout)
 	_new_day(int(data["day"]), false)
@@ -108,9 +119,29 @@ func _process(delta: float) -> void:
 	if playing and overlay == null and farm:
 		farm.tick(delta)
 		count_label.text = "%d of %d done" % [farm.done, farm.goal]
+		_watch_for_stuck(delta)
 	if _toast_t > 0.0:
 		_toast_t -= delta
 		toast.modulate.a = clampf(_toast_t / 0.4, 0.0, 1.0)
+
+
+## A full bank where nothing fits a waiting card can feel like a dead end, though the letters
+## always hold a word for every card. So the bank says a new word will swap one out, and after
+## a few seconds the letters show where to look: the whole word on Easy, its first letter on
+## Normal, nothing on Hard (which promises no hints).
+func _watch_for_stuck(delta: float) -> void:
+	var waiting: Array = farm.active.filter(func(n): return not n["busy"])
+	var stuck := not waiting.is_empty() and bank.words.size() >= bank.capacity \
+		and bank.words.all(func(w): return farm.fits(w).is_empty())
+	bank.stuck = stuck
+	_stuck_t = _stuck_t + delta if stuck else 0.0
+	var cells: Array = []
+	if stuck and _stuck_t > STUCK_HINT_AFTER and data["difficulty"] != "hard":
+		var hidden := _hidden_for(waiting[0]["kind"])
+		if not hidden.is_empty() and board.placed.has(hidden[0]):
+			var line: Array = board.placed[hidden[0]]
+			cells = line.duplicate() if data["difficulty"] == "easy" else [line[0]]
+	grid.hint_cells = cells
 
 
 func _notification(what: int) -> void:
@@ -130,7 +161,7 @@ func _layout() -> void:
 	hud.position = Vector2(16, top)
 	hud.size = Vector2(w - 32, HUD_H)
 	var avail := h - top - HUD_H - needs_h - BANK_H - 48.0
-	var grid_h := minf(w - 24.0, avail * 0.6)
+	var grid_h := minf(w - 2.0 * GRID_EDGE, avail * 0.6)
 	var farm_h := clampf(avail - grid_h, 280.0, w * 0.62)
 	farm_view.position = Vector2(0, top + HUD_H + 4)
 	farm_view.size = Vector2(w, farm_h)
@@ -138,8 +169,8 @@ func _layout() -> void:
 	needs_bar.size = Vector2(w - 32, needs_h)
 	bank.position = Vector2(12, needs_bar.position.y + needs_h + 8)
 	bank.size = Vector2(w - 24, BANK_H - 8)
-	grid.position = Vector2(12, bank.position.y + BANK_H + 4)
-	grid.size = Vector2(w - 24, h - grid.position.y - 12)
+	grid.position = Vector2(GRID_EDGE, bank.position.y + BANK_H + 4)
+	grid.size = Vector2(w - 2.0 * GRID_EDGE, h - grid.position.y - GRID_EDGE)
 	toast.position = Vector2(24, farm_view.position.y + farm_h - 56)
 	toast.size = Vector2(w - 48, 40)
 	score.position = Vector2(hud.position.x + 138, top)
@@ -192,6 +223,9 @@ func _new_day(n: int, start: bool) -> void:
 	needs_bar.farm = farm
 	needs_bar.difficulty = data["difficulty"]
 	bank.clear()
+	bank.stuck = false
+	grid.hint_cells = []
+	_stuck_t = 0.0
 	bank.capacity = int(_diff()["bank"])
 	bank.day = n
 	score.score = 0
@@ -323,7 +357,8 @@ func _on_picked(cells: Array) -> void:
 		sfx.play("tick")
 		return
 	sfx.play("found")
-	var dropped := bank.add(found)
+	# A full bank lets go of a word no card wants before one that a card does.
+	var dropped := bank.add(found, func(w): return not farm.fits(w).is_empty())
 	bank.arriving[found] = true
 	var from: Vector2 = grid.position + (grid._center(cells[0]) + grid._center(cells[cells.size() - 1])) / 2.0
 	_fly(found, Color("f4ead0"), from, bank.slot_center(found), 34, func():
@@ -512,26 +547,25 @@ func _show_title() -> void:
 	var m := title.menu
 
 	var day: int = data["day"]
-	var play := _button("Start day 1" if day == 1 else "Continue: Day %d" % day, true)
-	play.custom_minimum_size = Vector2(0, 76)
-	play.add_theme_font_size_override("font_size", 28)
+	# Continue, as a card: where you are, on what difficulty, and how complete the farm is.
+	var diff: String = data["difficulty"]
+	var play := ContinueCard.new()
+	play.homestead = "The Farm"
+	play.day = day
+	play.difficulty = diff
+	play.percent = ContinueCard.completion(data, diff)
+	play.first_time = day == 1 and Save.grade(data, diff, 1) < 0
 	play.pressed.connect(func(): _start(int(data["day"])))
 	m.add_child(play)
-	m.add_child(_label("Playing on %s. Change it under Choose a day." % DIFFICULTY[data["difficulty"]]["name"], 17, MUTED, true))
-	var choose := _button("Choose a day", false)
+	var choose := _button("Select level", false)
 	choose.pressed.connect(_show_levels)
 	m.add_child(choose)
 	var help := _button("How to play", false)
 	help.pressed.connect(func(): _show_help(false))
 	m.add_child(help)
-	var sound := CheckButton.new()
-	sound.text = "Sound"
-	sound.button_pressed = bool(data["sound"])
-	sound.toggled.connect(func(on):
-		data["sound"] = on
-		sfx.enabled = on
-		Save.store(data))
-	m.add_child(sound)
+	var settings := _button("Settings", false)
+	settings.pressed.connect(func(): _show_settings(_close_overlay))
+	m.add_child(settings)
 	var blooms := Save.blooms(data)
 	var note := "Your progress stays on this device."
 	if blooms > 0:
@@ -570,37 +604,55 @@ func _start(day: int) -> void:
 	_show_toast("Day %d: %d jobs before sunset" % [farm.day, farm.goal])
 
 
+## How to play: three steps, each with a picture of what it looks like in the game, then how
+## words earn points and what points grow. Scrolls if the screen is short.
 func _show_help(then_start: bool, day := 1) -> void:
-	var col := _overlay(0.88)
+	var col := _overlay(0.92)
 	col.add_child(_label("How to play", 32, INK, true))
+	var scroll := ScrollContainer.new()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	col.add_child(scroll)
+	var body := VBoxContainer.new()
+	body.add_theme_constant_override("separation", 10)
+	body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(body)
 	var steps := [
-		["1", "Something happens on the farm. A bubble shows what's wrong, and a card says it: “The hens are hungry”."],
-		["2", "Find farm words in the letters and swipe them. They go into your word bank."],
-		["3", "Tap a bank word, then tap the card it fits. The farmer goes and does it."],
+		["1", "Something happens on the farm, and a card says what it is.", "card"],
+		["2", "Swipe farm words in the letters. They land in your word bank.", "swipe"],
+		["3", "Tap a bank word, then the card it fits. The farmer does the job.", "use"],
 	]
 	for s in steps:
 		var row := HBoxContainer.new()
-		row.add_theme_constant_override("separation", 14)
-		var n := _label(s[0], 26, ACCENT)
-		n.custom_minimum_size = Vector2(30, 0)
-		n.vertical_alignment = VERTICAL_ALIGNMENT_TOP
+		row.add_theme_constant_override("separation", 12)
+		var n := _label(s[0], 22, BG)
+		n.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		n.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		n.custom_minimum_size = Vector2(36, 36)
+		var dot := StyleBoxFlat.new()
+		dot.bg_color = ACCENT
+		dot.set_corner_radius_all(18)
+		n.add_theme_stylebox_override("normal", dot)
+		n.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 		row.add_child(n)
 		var t := _label(s[1], 21, INK, true)
 		t.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 		t.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		row.add_child(t)
-		col.add_child(row)
-	var scores := RichTextLabel.new()
-	scores.bbcode_enabled = true
-	scores.fit_content = true
-	scores.scroll_active = false
-	scores.add_theme_font_size_override("normal_font_size", 19)
-	scores.add_theme_color_override("default_color", MUTED)
-	scores.text = "[center]Some words are better than others. For a thirsty bed: [color=#%s]WATER +1[/color], [color=#%s]SPRAY +2[/color], [color=#%s]SOAK +3[/color]. Points grow your sunflower: sprout, bud, full bloom.[/center]" % [
-		Words.TIER_COLORS[1].to_html(false), Words.TIER_COLORS[2].to_html(false), Words.TIER_COLORS[3].to_html(false)]
-	col.add_child(scores)
-	col.add_child(_label("The letters always hold a word for every card, and hide words for jobs still to come. Bank them for later.", 19, MUTED, true))
-	col.add_child(_label("The day ends at sunset, and you keep what you've grown. Cards left too long go late and cost a point.", 19, MUTED, true))
+		body.add_child(row)
+		var art := HelpArt.new()
+		art.scene = s[2]
+		body.add_child(art)
+		body.add_child(_gap(8))
+	body.add_child(_small_heading("BETTER WORDS EARN MORE"))
+	var tiers := HelpArt.new()
+	tiers.scene = "tiers"
+	body.add_child(tiers)
+	body.add_child(_small_heading("POINTS GROW YOUR SUNFLOWER"))
+	var grow := HelpArt.new()
+	grow.scene = "grow"
+	body.add_child(grow)
+	body.add_child(_label("The letters always hold a word for every card. The day ends at sunset and you keep what you've grown; cards left too long go late and cost a point.", 18, MUTED, true))
+
 	var ok := _button("Let’s farm" if then_start else "Got it", true)
 	ok.pressed.connect(func():
 		data["seen_help"] = true
@@ -610,6 +662,16 @@ func _show_help(then_start: bool, day := 1) -> void:
 		else:
 			_close_overlay())
 	col.add_child(ok)
+	# As tall as the steps need, but never taller than the screen leaves room for.
+	await get_tree().process_frame
+	if is_instance_valid(scroll):
+		scroll.custom_minimum_size.y = minf(body.get_combined_minimum_size().y, size.y - 300.0)
+
+
+func _gap(h: float) -> Control:
+	var c := Control.new()
+	c.custom_minimum_size = Vector2(0, h)
+	return c
 
 
 func _show_pause() -> void:
@@ -622,6 +684,9 @@ func _show_pause() -> void:
 	var help := _button("How to play", false)
 	help.pressed.connect(func(): _show_help(false))
 	col.add_child(help)
+	var settings := _button("Settings", false)
+	settings.pressed.connect(func(): _show_settings(_show_pause))
+	col.add_child(settings)
 	var menu := _button("Back to the title screen", false)
 	menu.pressed.connect(func():
 		_new_day(int(data["day"]), false)
@@ -630,61 +695,251 @@ func _show_pause() -> void:
 	col.add_child(_label("Going back starts this day over.", 17, MUTED, true))
 
 
+func _show_settings(back: Callable) -> void:
+	var col := _overlay(0.88)
+	col.add_child(_label("Settings", 32, INK, true))
+
+	col.add_child(_small_heading("MUSIC"))
+	var mrow := HBoxContainer.new()
+	mrow.add_theme_constant_override("separation", 14)
+	var slider := HSlider.new()
+	slider.min_value = 0.0
+	slider.max_value = 1.0
+	slider.step = 0.05
+	slider.value = float(data["music"])
+	slider.focus_mode = Control.FOCUS_NONE
+	slider.custom_minimum_size = Vector2(0, 48)
+	slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	mrow.add_child(slider)
+	var pct := _label("", 20, MUTED)
+	pct.custom_minimum_size = Vector2(56, 0)
+	pct.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	mrow.add_child(pct)
+	var show_pct := func(v: float): pct.text = "Off" if v <= 0.0 else "%d%%" % roundi(v * 100.0)
+	show_pct.call(slider.value)
+	slider.value_changed.connect(func(v):
+		data["music"] = v
+		music.level = v
+		show_pct.call(v))
+	slider.drag_ended.connect(func(_changed): Save.store(data))
+	col.add_child(mrow)
+
+	var sound := CheckButton.new()
+	sound.text = "Sound effects"
+	sound.focus_mode = Control.FOCUS_NONE
+	sound.button_pressed = bool(data["sound"])
+	sound.toggled.connect(func(on):
+		data["sound"] = on
+		sfx.enabled = on
+		if on:
+			sfx.play("tick")
+		Save.store(data))
+	col.add_child(sound)
+
+	col.add_child(_small_heading("LETTERS"))
+	var preview := LettersPreview.new()
+	preview.look = data["letters"]
+	var looks := HBoxContainer.new()
+	looks.add_theme_constant_override("separation", 10)
+	var picks := {}
+	for look in ["dark", "light"]:
+		var b := _button("Dark" if look == "dark" else "Light", look == data["letters"])
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.custom_minimum_size = Vector2(0, 56)
+		picks[look] = b
+		looks.add_child(b)
+	for look in picks:
+		picks[look].pressed.connect(func():
+			data["letters"] = look
+			grid.look = look
+			preview.look = look
+			for other in picks:
+				_style(picks[other], other == look)
+			Save.store(data))
+	col.add_child(looks)
+	col.add_child(preview)
+
+	var done := _button("Done", true)
+	done.pressed.connect(func():
+		Save.store(data)
+		back.call())
+	col.add_child(done)
+
+
+## Four letter tiles in the chosen look, under the Dark / Light buttons.
+class LettersPreview extends Control:
+	var look := "dark":
+		set(v):
+			look = v
+			queue_redraw()
+
+	func _ready() -> void:
+		custom_minimum_size = Vector2(0, 84)
+
+	func _draw() -> void:
+		var lk: Dictionary = GridView.LOOKS[look]
+		var font := ThemeDB.fallback_font
+		var t := 72.0
+		var word := "FARM"
+		var x0 := (size.x - word.length() * (t + 6) + 6) / 2.0
+		var box := StyleBoxFlat.new()
+		box.set_corner_radius_all(int(t * 0.18))
+		box.border_color = lk["edge"]
+		box.set_border_width_all(1)
+		box.bg_color = lk["tile"]
+		for i in word.length():
+			var r := Rect2(x0 + i * (t + 6), (size.y - t) / 2.0, t, t)
+			draw_style_box(box, r)
+			var fs := int(t * 0.52)
+			var w := font.get_string_size(word[i], HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+			draw_string(font, r.get_center() + Vector2(-w / 2.0, fs * 0.36), word[i], HORIZONTAL_ALIGNMENT_LEFT, -1, fs, lk["ink"])
+
+
+## The end of a day, read at a glance: the sunflower beside the points, then a picture for
+## each kind of job done, the best words as tiles, and what to do next.
 func _show_day_end(r: Dictionary) -> void:
 	var col := _overlay(0.6)
+	col.add_theme_constant_override("separation", 14)
 	var g := int(r["grade"])
-	col.add_child(_label("The sun has set" if r["sunset"] else "Day %d done before sunset!" % r["day"], 32, INK, true))
+	var score_now := int(r["points"]) - int(r["late"])
+	col.add_child(_label("The sun has set" if r["sunset"] else "Day %d done before sunset!" % r["day"], 30, INK, true))
+
+	# The sunflower, and beside it what it grew from.
+	var top := HBoxContainer.new()
+	top.add_theme_constant_override("separation", 8)
+	top.alignment = BoxContainer.ALIGNMENT_CENTER
 	var flower := GrowingFlower.new()
 	flower.target = g
-	col.add_child(flower)
+	flower.custom_minimum_size = Vector2(118, 150)
+	flower.flower_size = 132.0
+	top.add_child(flower)
+	var stats := VBoxContainer.new()
+	stats.add_theme_constant_override("separation", 0)
+	stats.alignment = BoxContainer.ALIGNMENT_CENTER
 	var name_col: Color = Color("f6c33b") if g == 3 else (INK if g > 0 else MUTED)
-	col.add_child(_label(Sunflower.NAMES[g] + ("  ·  new best!" if r["new_best"] and g > 0 else ""), 26, name_col, true))
-	var lines := ["%d of %d jobs, %d points" % [r["met"], r["goal"], int(r["points"]) - int(r["late"])]]
-	var best: Array = r["best"]
-	if not best.is_empty():
-		lines.append("Best words: " + ", ".join(best))
+	stats.add_child(_label(Sunflower.NAMES[g], 24, name_col))
+	var pts := _label(str(score_now), 56, Words.TIER_COLORS[3] if score_now > 0 else MUTED)
+	stats.add_child(pts)
+	stats.add_child(_label("points", 17, MUTED))
+	stats.add_child(_label("%d of %d jobs" % [r["met"], r["goal"]], 19, INK))
+	if int(r["late"]) > 0:
+		stats.add_child(_label("%d late  −%d" % [r["late"], r["late"]], 17, Words.TIER_COLORS[1]))
+	if r["new_best"] and g > 0:
+		stats.add_child(_label("New best!", 17, ACCENT))
+	top.add_child(stats)
+	col.add_child(top)
+
+	# A picture for each kind of job done today, with how many.
+	var jobs: Dictionary = r.get("jobs", {})
+	if not jobs.is_empty():
+		col.add_child(_small_heading("JOBS DONE"))
+		var chips := HFlowContainer.new()
+		chips.alignment = FlowContainer.ALIGNMENT_CENTER
+		chips.add_theme_constant_override("h_separation", 8)
+		chips.add_theme_constant_override("v_separation", 6)
+		for kind in Farm.KINDS:
+			if jobs.has(kind):
+				var chip := JobChip.new()
+				chip.kind = kind
+				chip.count = int(jobs[kind])
+				chips.add_child(chip)
+		col.add_child(chips)
 	var extras: Array = []
 	if int(r["harvested"]) > 0:
 		extras.append("%d %s harvested" % [r["harvested"], "basket" if int(r["harvested"]) == 1 else "baskets"])
 	if int(r["eggs"]) > 0:
-		extras.append("%d %s" % [r["eggs"], "egg" if int(r["eggs"]) == 1 else "eggs"])
+		extras.append("%d %s collected" % [r["eggs"], "egg" if int(r["eggs"]) == 1 else "eggs"])
 	if not extras.is_empty():
-		lines.append(", ".join(extras))
-	if int(r["late"]) > 0:
-		lines.append("%d late" % r["late"])
-	col.add_child(_label("
-".join(lines), 21, MUTED, true))
+		col.add_child(_label("  ·  ".join(extras), 17, MUTED, true))
+
+	var best: Array = r["best"]
+	if not best.is_empty():
+		col.add_child(_small_heading("BEST WORDS"))
+		var tiles := HFlowContainer.new()
+		tiles.alignment = FlowContainer.ALIGNMENT_CENTER
+		tiles.add_theme_constant_override("h_separation", 8)
+		tiles.add_theme_constant_override("v_separation", 6)
+		for w in best:
+			tiles.add_child(_word_tile(w))
+		col.add_child(tiles)
+
 	# What to do next.
 	var next_day := int(r["day"]) + 1
 	if g == 0:
-		col.add_child(_label("Grow at least a sprout to open Day %d. Any word helps, even a red one." % next_day, 18, Words.TIER_COLORS[2], true))
-	elif g < 3:
-		col.add_child(_label("Green words grow the sunflower fastest.", 18, Words.TIER_COLORS[3], true))
-	if r["opened"]:
+		col.add_child(_label("Grow at least a sprout to open Day %d. Any word helps, even a red one." % next_day, 17, Words.TIER_COLORS[2], true))
+	elif r["opened"]:
 		col.add_child(_label("Day %d is open." % next_day, 18, ACCENT, true))
+	elif g < 3:
+		col.add_child(_label("Green words grow the sunflower fastest.", 17, Words.TIER_COLORS[3], true))
 	if next_day <= int(data["day"]):
 		var next := _button("Day %d" % next_day, true)
 		next.pressed.connect(func(): _start(next_day))
 		col.add_child(next)
-	var again := _button("Play day %d again" % r["day"], g == 0)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	var again := _button("Play again", g == 0)
 	again.pressed.connect(func():
 		_close_overlay()
 		_new_day(int(r["day"]), true))
-	col.add_child(again)
-	var choose := _button("Choose a day", false)
+	var choose := _button("Select level", false)
 	choose.pressed.connect(func():
 		_new_day(int(data["day"]), false)
 		_show_levels())
-	col.add_child(choose)
+	for b in [again, choose]:
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.custom_minimum_size = Vector2(0, 56)
+		b.add_theme_font_size_override("font_size", 20)
+		row.add_child(b)
+	col.add_child(row)
+
+
+func _small_heading(text: String) -> Label:
+	var l := _label(text, 15, MUTED)
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	return l
+
+
+## A best word as a cream tile, like the ones in the word bank.
+func _word_tile(word: String) -> PanelContainer:
+	var p := PanelContainer.new()
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color("f4ead0")
+	sb.border_color = Words.TIER_COLORS[3]
+	sb.set_border_width_all(2)
+	sb.set_corner_radius_all(10)
+	sb.content_margin_left = 12
+	sb.content_margin_right = 12
+	sb.content_margin_top = 4
+	sb.content_margin_bottom = 4
+	p.add_theme_stylebox_override("panel", sb)
+	p.add_child(_label(word, 20, Color("1b1d20")))
+	return p
+
+
+## One kind of job on the end-of-day card: its picture in its colour, and how many were done.
+class JobChip extends Control:
+	var kind := "water"
+	var count := 1
+
+	func _ready() -> void:
+		custom_minimum_size = Vector2(56, 70)
+
+	func _draw() -> void:
+		var c := Vector2(size.x / 2.0, 24)
+		draw_circle(c, 23, Farm.KIND_COLORS[kind])
+		Icons.draw(self, kind, c, 30, Color("1b1d20"))
+		var font := ThemeDB.fallback_font
+		var t := "×%d" % count
+		var w := font.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, 18).x
+		draw_string(font, Vector2((size.x - w) / 2.0, 66), t, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color("e7eae6"))
 
 
 ## The sunflower on the end-of-day card, growing up to what you earned.
 class GrowingFlower extends Control:
 	var target := 0
+	var flower_size := 170.0
 	var _t := 0.0
-
-	func _ready() -> void:
-		custom_minimum_size = Vector2(0, 190)
 
 	func _process(delta: float) -> void:
 		_t += delta
@@ -692,7 +947,7 @@ class GrowingFlower extends Control:
 
 	func _draw() -> void:
 		var g := minf(float(target), _t * 1.4)
-		Sunflower.draw(self, Vector2(size.x / 2.0, size.y - 14), 170, g, sin(_t * 1.5) * 0.25)
+		Sunflower.draw(self, Vector2(size.x / 2.0, size.y - 10), flower_size, g, sin(_t * 1.5) * 0.25)
 
 
 # ---------------------------------------------------------------- small UI pieces
@@ -742,4 +997,28 @@ func _make_theme() -> Theme:
 	t.set_color("font_pressed_color", "CheckButton", INK)
 	t.set_color("font_hover_pressed_color", "CheckButton", INK)
 	t.set_font_size("font_size", "CheckButton", 22)
+	# The music slider: a thick track, green up to a round knob big enough for a thumb.
+	var track := StyleBoxFlat.new()
+	track.bg_color = RAISED
+	track.set_corner_radius_all(6)
+	track.content_margin_top = 6
+	track.content_margin_bottom = 6
+	t.set_stylebox("slider", "HSlider", track)
+	var filled := track.duplicate()
+	filled.bg_color = GREEN
+	t.set_stylebox("grabber_area", "HSlider", filled)
+	t.set_stylebox("grabber_area_highlight", "HSlider", filled)
+	var knob := _circle_texture(34, INK)
+	t.set_icon("grabber", "HSlider", knob)
+	t.set_icon("grabber_highlight", "HSlider", knob)
 	return t
+
+
+func _circle_texture(d: int, col: Color) -> ImageTexture:
+	var img := Image.create(d, d, false, Image.FORMAT_RGBA8)
+	var r := d / 2.0
+	for y in d:
+		for x in d:
+			var dist := Vector2(x + 0.5 - r, y + 0.5 - r).length()
+			img.set_pixel(x, y, Color(col, clampf(r - dist, 0.0, 1.0)))
+	return ImageTexture.create_from_image(img)

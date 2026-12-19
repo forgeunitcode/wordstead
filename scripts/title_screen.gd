@@ -199,7 +199,9 @@ func _draw_logo() -> void:
 	var tile := minf((w - 60) / word.length() - 6, 74)
 	var total := word.length() * (tile + 6) - 6
 	var x0 := (w - total) / 2.0
-	var y0 := size.y * 0.07
+	# Low in the open sky, clear of the sun and the hills. No line under it: Wordstead is
+	# about more than one homestead.
+	var y0 := size.y * 0.14
 	var box := StyleBoxFlat.new()
 	box.set_corner_radius_all(int(tile * 0.2))
 	box.shadow_color = Color(0, 0, 0, 0.35)
@@ -222,9 +224,3 @@ func _draw_logo() -> void:
 		_logo.draw_line(s, s + Vector2(0, -tile * 0.45 * g), Color("5fae47"), 4)
 		_logo.draw_colored_polygon(PackedVector2Array([s + Vector2(0, -tile * 0.38 * g), s + Vector2(-tile * 0.3 * g, -tile * 0.55 * g), s + Vector2(-tile * 0.06, -tile * 0.3 * g)]), Color("7fbf5a"))
 		_logo.draw_colored_polygon(PackedVector2Array([s + Vector2(0, -tile * 0.42 * g), s + Vector2(tile * 0.32 * g, -tile * 0.62 * g), s + Vector2(tile * 0.06, -tile * 0.34 * g)]), Color("7fbf5a"))
-	var tag := "Find the words. Run the farm."
-	var tw := _font.get_string_size(tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 26).x
-	var a := clampf((_t - 1.0) / 0.6, 0.0, 1.0)
-	var ty := y0 + tile * 1.12 + 42
-	_logo.draw_string_outline(_font, Vector2((w - tw) / 2.0, ty), tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 26, 8, Color(0.1, 0.12, 0.2, a * 0.7))
-	_logo.draw_string(_font, Vector2((w - tw) / 2.0, ty), tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 26, Color(1, 1, 1, a))

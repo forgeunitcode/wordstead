@@ -6,14 +6,17 @@ extends RefCounted
 ## "day" is the furthest day open. "best" keeps each day's best sunflower for each difficulty:
 ## best[difficulty][day] = {"grade": 0-3, "points": n}.
 
-const PATH := "user://wordstead.json"
+## Where progress is kept. The tools (screenshots, the robot check) point this at a file of
+## their own before the game starts, so they never touch real progress.
+static var path := "user://wordstead.json"
 const DIFFS := ["easy", "normal", "hard"]
 
 
 static func load_data() -> Dictionary:
-	var d := {"day": 1, "best": {}, "words": 0, "difficulty": "", "sound": true, "seen_help": false}
-	if FileAccess.file_exists(PATH):
-		var parsed = JSON.parse_string(FileAccess.get_file_as_string(PATH))
+	var d := {"day": 1, "best": {}, "words": 0, "difficulty": "", "sound": true, "seen_help": false,
+		"music": 0.5, "letters": "dark"}
+	if FileAccess.file_exists(path):
+		var parsed = JSON.parse_string(FileAccess.get_file_as_string(path))
 		if parsed is Dictionary:
 			for k in parsed:
 				d[k] = parsed[k]
@@ -33,11 +36,14 @@ static func load_data() -> Dictionary:
 			if not d["best"]["normal"].has(day):
 				d["best"]["normal"][day] = {"grade": int(d["stars"][day]), "points": 0}
 	d.erase("stars")
+	d["music"] = clampf(float(d["music"]), 0.0, 1.0)
+	if not d["letters"] in ["dark", "light"]:
+		d["letters"] = "dark"
 	return d
 
 
 static func store(d: Dictionary) -> void:
-	var f := FileAccess.open(PATH, FileAccess.WRITE)
+	var f := FileAccess.open(path, FileAccess.WRITE)
 	if f:
 		f.store_string(JSON.stringify(d))
 		f.close()

@@ -85,6 +85,7 @@ var fence_broken := false
 var sheep_woolly := false
 var harvested := 0
 var eggs := 0
+var jobs := {}  ## kind -> how many of that job got done today
 
 var rng := RandomNumberGenerator.new()
 var _next_id := 1
@@ -182,7 +183,7 @@ func daylight() -> float:
 
 func result() -> Dictionary:
 	return {"day": day, "met": done, "goal": goal, "late": late, "points": points, "best": best_words.duplicate(),
-		"grade": grade(), "sunset": sunset, "time_left": int(time_left), "seconds": int(seconds), "harvested": harvested, "eggs": eggs}
+		"grade": grade(), "sunset": sunset, "time_left": int(time_left), "seconds": int(seconds), "harvested": harvested, "eggs": eggs, "jobs": jobs.duplicate()}
 
 
 ## The sunflower: 0 (nothing grew), 1 sprout, 2 bud, 3 full bloom. It grows with points: how
@@ -234,6 +235,7 @@ func finish(n: Dictionary) -> void:
 		return
 	active.erase(n)
 	done += 1
+	jobs[n["kind"]] = int(jobs.get(n["kind"], 0)) + 1
 	if active.is_empty():
 		_spawn_in = minf(_spawn_in, rng.randf_range(0.8, 1.8))
 	points += int(n["tier"])
